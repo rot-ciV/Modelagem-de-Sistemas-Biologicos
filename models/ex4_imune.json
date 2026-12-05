@@ -1,0 +1,26 @@
+{
+  "name": "Exemplo 4 — Resposta imune a infecção viral",
+  "description": "Vírus (V), células infectadas (I), citocinas (C) e células T (T).",
+  "variables": [
+    {"id": "V", "label": "Vírus",              "initial": 1.0},
+    {"id": "I", "label": "Células infectadas", "initial": 0.1},
+    {"id": "C", "label": "Citocinas",          "initial": 0.1},
+    {"id": "T", "label": "Células T",          "initial": 0.1}
+  ],
+  "parameters": {
+    "beta": 0.5, "p_V": 0.5, "c_V": 0.5,
+    "k_kill": 0.2, "k_C": 0.3, "d_C": 0.3,
+    "k_T": 0.2, "r_T": 0.1, "d_T": 0.4
+  },
+  "edges": [
+    {"from": "V", "to": "I", "type": "plus",       "rate": "beta"},
+    {"from": "I", "to": "V", "type": "plus",       "rate": "p_V"},
+    {"from": "I", "to": "C", "type": "plus",       "rate": "k_C"},
+    {"from": "C", "to": "T", "type": "plus",       "rate": "k_T"},
+    {"from": "T", "to": "I", "type": "minus",      "rate": "k_kill"},
+    {"from": "T", "to": "T", "type": "auto_plus",  "rate": "r_T", "pos": ["C"]},
+    {"from": "V", "to": "V", "type": "auto_minus", "rate": "c_V"},
+    {"from": "T", "to": "T", "type": "auto_minus", "rate": "d_T"},
+    {"from": "C", "to": "C", "type": "auto_minus", "rate": "d_C"}
+  ]
+}

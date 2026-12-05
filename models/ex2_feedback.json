@@ -1,0 +1,15 @@
+{
+  "name": "Exemplo 2 — Feedback positivo com controle inibitório",
+  "description": "A estimula a si mesma e a B; B inibe A e morre naturalmente.",
+  "variables": [
+    {"id": "A", "label": "População A", "initial": 2.0},
+    {"id": "B", "label": "População B", "initial": 1.0}
+  ],
+  "parameters": {"r_A": 0.4, "k1": 0.5, "k2": 0.2, "d_B": 0.3},
+  "edges": [
+    {"from": "A", "to": "A", "type": "auto_plus",  "rate": "r_A"},
+    {"from": "A", "to": "B", "type": "plus",       "rate": "k1"},
+    {"from": "B", "to": "A", "type": "minus",      "rate": "k2"},
+    {"from": "B", "to": "B", "type": "auto_minus", "rate": "d_B"}
+  ]
+}

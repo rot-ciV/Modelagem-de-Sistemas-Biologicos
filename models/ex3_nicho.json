@@ -1,0 +1,17 @@
+{
+  "name": "Exemplo 3 — Nicho célula-tronco",
+  "description": "S auto-renova e diferencia-se em P (ativada por R); P inibe R; R auto-estimula-se.",
+  "variables": [
+    {"id": "S", "label": "Células-tronco",  "initial": 1.0},
+    {"id": "P", "label": "Progenitoras",    "initial": 1.0},
+    {"id": "R", "label": "Reguladoras",     "initial": 1.0}
+  ],
+  "parameters": {"r_S": 0.3, "k_diff": 0.1, "k_inh": 0.15, "r_R": 0.3, "d_P": 0.4},
+  "edges": [
+    {"from": "S", "to": "S", "type": "auto_plus",  "rate": "r_S"},
+    {"from": "S", "to": "P", "type": "diff",       "rate": "k_diff", "pos": ["R"]},
+    {"from": "P", "to": "R", "type": "minus",      "rate": "k_inh"},
+    {"from": "R", "to": "R", "type": "auto_plus",  "rate": "r_R"},
+    {"from": "P", "to": "P", "type": "auto_minus", "rate": "d_P"}
+  ]
+}

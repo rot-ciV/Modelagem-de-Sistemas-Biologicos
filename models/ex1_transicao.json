@@ -1,0 +1,13 @@
+{
+  "name": "Exemplo 1 — Transição e morte (cadeia linear)",
+  "description": "Precursoras (A) diferenciam-se em maduras (B); B sofre degradação natural.",
+  "variables": [
+    {"id": "A", "label": "Células precursoras", "initial": 10.0},
+    {"id": "B", "label": "Células maduras",     "initial": 1.0}
+  ],
+  "parameters": {"k1": 0.5, "d_B": 0.3},
+  "edges": [
+    {"from": "A", "to": "B", "type": "diff",       "rate": "k1"},
+    {"from": "B", "to": "B", "type": "auto_minus", "rate": "d_B"}
+  ]
+}
