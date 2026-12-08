@@ -1,32 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-bio_edos.py
-===========
-Gerador automatico de EDOs a partir de grafos biologicos direcionados e
-assinados (signed graphs).
-
-Funcionalidades:
-  * le um grafo em JSON (variaveis, arestas com type/rate/pos/neg);
-  * gera as EDOs SIMBOLICAMENTE (sympy) e imprime texto + LaTeX;
-  * gera um arquivo .py autonomo com o sistema pronto para simular
-    (compativel com ode_system(t, u, constants) do codigo_runge_kutta4.py);
-  * simula (scipy.integrate.solve_ivp) e plota;
-  * faz o NOCAUTE de cada populacao e mede o impacto;
-  * metrica de centralidade/influencia para redes assinadas;
-  * enumera ciclos de realimentacao positivos/negativos;
-  * classificacao estrutural (fonte, autolimitacao, tendencia).
-
-Uso:
-    python bio_edos.py eq      models/ex1_transicao.json
-    python bio_edos.py code    models/ex1_transicao.json -o out/ex1_model.py
-    python bio_edos.py sim     models/ex1_transicao.json --tf 60 --out out/ex1
-    python bio_edos.py knock   models/ex1_transicao.json --tf 60 --out out/ex1
-    python bio_edos.py cycles  models/ex1_transicao.json
-    python bio_edos.py cent    models/ex1_transicao.json
-    python bio_edos.py all     models/ex1_transicao.json --out out/ex1
-    python bio_edos.py all-dir models --out out
-"""
 from __future__ import annotations
 
 import argparse
@@ -47,15 +18,14 @@ from scipy.integrate import solve_ivp
 
 TRAPZ = getattr(np, "trapezoid", None) or np.trapz
 
-# --------------------------------------------------------------------------
-# 1. Tipos de aresta (secao 2.2 do enunciado)
-# --------------------------------------------------------------------------
-EDGE_TYPES = ("plus", "minus", "diff", "auto_plus", "auto_minus")
 
-TYPE_SIGN = {"plus": +1, "diff": +1, "auto_plus": +1,
+# Tipos de aresta 
+TIPO_ARESTA = ("plus", "minus", "diff", "auto_plus", "auto_minus")
+
+TIPO_SINAL = {"plus": +1, "diff": +1, "auto_plus": +1,
              "minus": -1, "auto_minus": -1}
 
-TYPE_DESC = {
+DESCRICAO = {
     "plus":       "A +-> B   estimulo direto (A nao e consumido)",
     "minus":      "A --> B   inibicao direta (massa-acao)",
     "diff":       "A -+> B   diferenciacao (consome A, produz B)",
@@ -63,7 +33,7 @@ TYPE_DESC = {
     "auto_minus": "A --> A   morte / degradacao",
 }
 
-ALIASES = {
+SINONIMOS = {
     "+": "plus", "positive": "plus",
     "-": "minus", "negative": "minus",
     "-+": "diff", "+-": "diff", "dif": "diff",
@@ -72,23 +42,23 @@ ALIASES = {
     "auto-": "auto_minus", "self_minus": "auto_minus", "death": "auto_minus",
 }
 
-COLORS = ["tab:blue", "tab:orange", "tab:green", "tab:red",
+CORES = ["tab:blue", "tab:orange", "tab:green", "tab:red",
           "tab:purple", "tab:brown", "tab:pink", "tab:gray"]
 
 
-# --------------------------------------------------------------------------
-# 2. Leitura / normalizacao do JSON
-# --------------------------------------------------------------------------
-def normalize_model(m: dict) -> dict:
-    m = json.loads(json.dumps(m))            # copia profunda
+# Leitura do arquivo
+def padronizacao(m: dict) -> dict:
+    m = json.loads(json.dumps(m))            
     m.setdefault("name", "modelo_sem_nome")
     m.setdefault("parameters", {})
     m.setdefault("description", "")
 
     ids = [v["id"] for v in m["variables"]]
+
     if len(set(ids)) != len(ids):
         raise ValueError("ids de variaveis repetidos")
     clash = set(ids) & set(m["parameters"])
+
     if clash:
         raise ValueError(f"nome usado como variavel e parametro: {clash}")
 
@@ -98,44 +68,52 @@ def normalize_model(m: dict) -> dict:
 
     for e in m["edges"]:
         t = str(e.get("type", "+")).strip().lower()
-        e["type"] = ALIASES.get(t, t)
-        if e["type"] not in EDGE_TYPES:
+        e["type"] = SINONIMOS.get(t, t)
+
+        if e["type"] not in TIPO_ARESTA:
             raise ValueError(f"tipo de aresta desconhecido: {e.get('type')!r}")
+        
         if e["from"] not in ids or e["to"] not in ids:
             raise ValueError(f"aresta aponta para variavel inexistente: {e}")
-        # auto-relacoes viram auto_plus / auto_minus
+        
         if e["from"] == e["to"]:
+
             if e["type"] == "plus":
                 e["type"] = "auto_plus"
+
             elif e["type"] == "minus":
                 e["type"] = "auto_minus"
+
             elif e["type"] == "diff":
                 raise ValueError("diferenciacao de A em A nao faz sentido")
+            
         e.setdefault("pos", [])
         e.setdefault("neg", [])
+
     return m
 
 
-def load_model(path: str) -> dict:
+def carrega_grafo(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
-        return normalize_model(json.load(f))
+
+        return padronizacao(json.load(f))
 
 
-def remove_variable(model: dict, var: str) -> dict:
+def mata_pop(model: dict, var: str) -> dict:
     """Remove a variavel (nocaute): apaga no e todas as arestas que o tocam."""
     m = json.loads(json.dumps(model))
     m["variables"] = [v for v in m["variables"] if v["id"] != var]
     m["edges"] = [
         e for e in m["edges"]
+
         if e["from"] != var and e["to"] != var
         and var not in e.get("pos", []) and var not in e.get("neg", [])
     ]
+
     return m
 
 
-# --------------------------------------------------------------------------
-# 3. Compilacao: JSON -> expressoes simbolicas
-# --------------------------------------------------------------------------
+#Compilacao
 @dataclass
 class Compiled:
     model: dict
@@ -151,16 +129,19 @@ class Compiled:
 def _rate_expr(rate, psym, pval):
     if isinstance(rate, (int, float)):
         return sp.Float(rate)
+    
     if rate not in psym:
         raise KeyError(f"parametro '{rate}' nao definido em 'parameters'")
+    
     return psym[rate]
 
 
-def compile_model(model: dict) -> Compiled:
+def compilar_equacoes(model: dict) -> Compiled:
     var_ids = [v["id"] for v in model["variables"]]
     vsym = {k: sp.Symbol(k) for k in var_ids}
 
     psym, pval = {}, {}
+
     for k, val in model["parameters"].items():
         psym[k] = sp.Symbol(k)
         pval[k] = float(val)
@@ -175,12 +156,15 @@ def compile_model(model: dict) -> Compiled:
         # f(Pos, Neg)
         mod = sp.Integer(1)
         mdesc = ""
+
         for x in e.get("pos", []):
             mod *= vsym[x]
             mdesc += f"*{x}"
+
         for x in e.get("neg", []):
             kname = f"K_{x}"
-            if kname not in psym:                 # cria com default 1.0
+
+            if kname not in psym:                 
                 psym[kname] = sp.Symbol(kname)
                 pval[kname] = float(model["parameters"].get(kname, 1.0))
             mod *= 1 / (1 + psym[kname] * vsym[x])
@@ -213,34 +197,34 @@ def compile_model(model: dict) -> Compiled:
     return Compiled(model, var_ids, vsym, psym, pval, porder, exprs, terms)
 
 
-# --------------------------------------------------------------------------
-# 4. Impressao das equacoes
-# --------------------------------------------------------------------------
-def print_equations(comp: Compiled, latex: bool = False):
+# Impressão das equações
+def print_equacoes(comp: Compiled, latex: bool = False):
     print(f"\n=== {comp.model['name']} ===")
+
     if comp.model.get("description"):
         print(comp.model["description"])
     print()
+
     for v in comp.var_ids:
         rhs = sp.simplify(comp.exprs[v])
         if rhs == 0:
             rhs = sp.Integer(0)
         print(f"d{v}/dt = {rhs}")
+
     if latex:
         print("\n% --- LaTeX ---")
         for v in comp.var_ids:
             print(f"\\frac{{d{v}}}{{dt}} &= {sp.latex(sp.simplify(comp.exprs[v]))} \\\\")
     print("\nProveniencia dos termos:")
+
     for v in comp.var_ids:
         for desc, term in comp.terms[v]:
             print(f"   d{v}/dt  <-  {desc:32s} : {term}")
     print()
+    
 
-
-# --------------------------------------------------------------------------
-# 5. Geracao de codigo Python autonomo
-# --------------------------------------------------------------------------
-def generate_python(comp: Compiled, path: str):
+# automatização
+def gerar_python(comp: Compiled, path: str):
     ids = comp.var_ids
     L = []
     w = L.append
@@ -259,11 +243,14 @@ def generate_python(comp: Compiled, path: str):
     w("")
     w("def system(t, y, *params):")
     w('    """Retorna dy/dt na ordem de VARIABLES."""')
+
     for i, v in enumerate(ids):
         w(f"    {v} = y[{i}]")
+
     for i, k in enumerate(comp.porder):
         w(f"    {k} = params[{i}]")
     w("")
+
     for v in ids:
         w(f"    d{v} = {pycode(sp.simplify(comp.exprs[v]))}")
     w("")
@@ -290,15 +277,15 @@ def generate_python(comp: Compiled, path: str):
     w("    plt.legend(); plt.grid(alpha=.3); plt.tight_layout()")
     w("    plt.savefig('simulacao.png', dpi=140)")
     w("    print('Figura salva em simulacao.png')")
+
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
     print(f"[ok] codigo gerado: {path}")
 
 
-# --------------------------------------------------------------------------
-# 6. Simulacao numerica
-# --------------------------------------------------------------------------
+# Simulação
 def make_rhs(comp: Compiled):
     args = ([sp.Symbol("t")] + [comp.vsym[v] for v in comp.var_ids]
             + [comp.psym[k] for k in comp.porder])
@@ -310,7 +297,7 @@ def make_rhs(comp: Compiled):
     return rhs
 
 
-def simulate(comp: Compiled, tfinal=100.0, dt=0.02, y0=None):
+def simulacao(comp: Compiled, tfinal=100.0, dt=0.02, y0=None):
     rhs = make_rhs(comp)
     y0 = np.array(y0 if y0 is not None
                   else [float(v["initial"]) for v in comp.model["variables"]], float)
@@ -320,12 +307,12 @@ def simulate(comp: Compiled, tfinal=100.0, dt=0.02, y0=None):
                         t_eval=teval, method="LSODA", rtol=1e-7, atol=1e-9)
     if not sol.success:
         print(f"  [aviso] integrador: {sol.message}", file=sys.stderr)
+
     return sol.t, sol.y.T
 
 
-# --------------------------------------------------------------------------
-# 7. Graficos
-# --------------------------------------------------------------------------
+
+# Graficos
 def _yscale(ax, Y):
     pos = Y[Y > 0]
     if pos.size and pos.max() / max(pos.min(), 1e-300) > 1e4:
@@ -334,10 +321,13 @@ def _yscale(ax, Y):
 
 def plot_timeseries(t, Y, var_ids, title, path, logy="auto"):
     fig, ax = plt.subplots(figsize=(9, 5.5))
+
     for i, v in enumerate(var_ids):
-        ax.plot(t, Y[:, i], lw=2, label=v, color=COLORS[i % len(COLORS)])
+        ax.plot(t, Y[:, i], lw=2, label=v, color=CORES[i % len(CORES)])
+
     if logy is True or (logy == "auto" and _auto_log(Y)):
         ax.set_yscale("log")
+
     ax.set(xlabel="tempo", ylabel="populacao / concentracao", title=title)
     ax.grid(alpha=.3)
     ax.legend(loc="best")
@@ -349,18 +339,20 @@ def plot_timeseries(t, Y, var_ids, title, path, logy="auto"):
 
 def _auto_log(Y):
     pos = Y[Y > 0]
+
     if pos.size == 0:
         return False
     return (pos.max() / max(pos.min(), 1e-300)) > 1e4
 
 
-def plot_knockout(t, Yref, Yko, var_ids, ko_var, path):
+def plot_nocaute(t, Yref, Yko, var_ids, ko_var, path):
     n = len(var_ids)
     fig, axes = plt.subplots(n, 1, figsize=(9, 2.1 * n), sharex=True, squeeze=False)
+
     for i, v in enumerate(var_ids):
         ax = axes[i, 0]
         ax.plot(t, Yref[:, i], "--", color="0.55", lw=1.3, label="referencia")
-        ax.plot(t, Yko[:, i], "-", color=COLORS[i % len(COLORS)], lw=2,
+        ax.plot(t, Yko[:, i], "-", color=CORES[i % len(CORES)], lw=2,
                 label=f"nocaute de {ko_var}")
         ax.set_ylabel(v)
         ax.grid(alpha=.3)
@@ -376,7 +368,7 @@ def plot_impact(names, values, path, title):
     order = np.argsort(values)[::-1]
     fig, ax = plt.subplots(figsize=(7, 4.5))
     ax.bar([names[i] for i in order], [values[i] for i in order],
-           color=[COLORS[i % len(COLORS)] for i in order])
+           color=[CORES[i % len(CORES)] for i in order])
     ax.set(ylabel="impacto relativo do nocaute", title=title)
     ax.grid(alpha=.3, axis="y")
     fig.tight_layout()
@@ -385,13 +377,11 @@ def plot_impact(names, values, path, title):
     print(f"[ok] {path}")
 
 
-# --------------------------------------------------------------------------
-# 8. Nocaute
-# --------------------------------------------------------------------------
-def knockout_analysis(comp: Compiled, tfinal=100.0, dt=0.02, outdir="out"):
+# Analise quando uma população é removida
+def analise_nocaute(comp: Compiled, tfinal=100.0, dt=0.02, outdir="out"):
     """Para cada variavel: roda o modelo sem ela e compara com a referencia."""
     os.makedirs(outdir, exist_ok=True)
-    t, Yref = simulate(comp, tfinal, dt)
+    t, Yref = simulacao(comp, tfinal, dt)
     ids = comp.var_ids
     np.savetxt(os.path.join(outdir, "referencia.csv"),
                np.column_stack([t, Yref]), delimiter=",",
@@ -399,39 +389,42 @@ def knockout_analysis(comp: Compiled, tfinal=100.0, dt=0.02, outdir="out"):
 
     impactos = {}
     for v in ids:
-        sub = remove_variable(comp.model, v)
+        sub = mata_pop(comp.model, v)
+
         if not sub["variables"]:
             continue
-        csub = compile_model(sub)
-        t2, Y2 = simulate(csub, tfinal, dt)
+
+        csub = compilar_equacoes(sub)
+        t2, Y2 = simulacao(csub, tfinal, dt)
         # reexpande para a lista completa de variaveis (nocauteado = 0)
         Yfull = np.zeros((Y2.shape[0], len(ids)))
+
         for j, w in enumerate(sub["variables"]):
             Yfull[:, ids.index(w["id"])] = Y2[:, j]
         n = min(len(t), len(t2))
         num = TRAPZ(np.abs(Yref[:n] - Yfull[:n]), t[:n], axis=0)
         den = TRAPZ(np.abs(Yref[:n]), t[:n], axis=0) + 1e-12
         impactos[v] = float(np.mean(num / den))
-        plot_knockout(t[:n], Yref[:n], Yfull[:n], ids, v,
+        plot_nocaute(t[:n], Yref[:n], Yfull[:n], ids, v,
                       os.path.join(outdir, f"knockout_{v}.png"))
     plot_impact(ids, [impactos.get(v, 0.0) for v in ids],
                 os.path.join(outdir, "knockout_impacto.png"),
                 f"Impacto relativo do nocaute — {comp.model['name']}")
     print("\nImpacto do nocaute (0 = nenhum efeito):")
+
     for v in sorted(impactos, key=impactos.get, reverse=True):
         print(f"   {v:>4s} : {impactos[v]:8.3f}")
+
     return impactos
 
 
-# --------------------------------------------------------------------------
-# 9. Ciclos de realimentacao (assinados)
-# --------------------------------------------------------------------------
-def signed_arcs(model, include_modulators=True):
+# Ciclos de realimentacao (assinados)
+def lista_sinal(model, include_modulators=True):
     ids = [v["id"] for v in model["variables"]]
     idx = {v: i for i, v in enumerate(ids)}
     arcs = []
     for e in model["edges"]:
-        s = TYPE_SIGN[e["type"]]
+        s = TIPO_SINAL[e["type"]]
         arcs.append((idx[e["from"]], idx[e["to"]], s, e["type"]))
         if include_modulators:
             for x in e.get("pos", []):
@@ -441,8 +434,8 @@ def signed_arcs(model, include_modulators=True):
     return ids, arcs
 
 
-def find_cycles(model, max_len=5, include_modulators=True):
-    ids, arcs = signed_arcs(model, include_modulators)
+def encontrar_ciclos(model, max_len=5, include_modulators=True):
+    ids, arcs = lista_sinal(model, include_modulators)
     n = len(ids)
     adj = [[] for _ in range(n)]
     for i, j, s, t in arcs:
@@ -472,25 +465,26 @@ def find_cycles(model, max_len=5, include_modulators=True):
     return ids, uniq
 
 
-def print_cycles(model):
-    ids, cyc = find_cycles(model)
+def print_resultado(model):
+    ids, cyc = encontrar_ciclos(model)
     print(f"\n=== Ciclos de realimentacao — {model['name']} ===")
+
     if not cyc:
         print("  (nenhum ciclo)")
+
     for p, s in sorted(cyc, key=lambda x: (len(x[0]), x[0])):
         nome = " -> ".join(ids[i] for i in p) + " -> " + ids[p[0]]
         tipo = "POSITIVO (+)" if s > 0 else "negativo (-)"
         print(f"  [{tipo}] {nome}")
+
     return cyc
 
 
-# --------------------------------------------------------------------------
-# 10. DESAFIO 1 — metrica de centralidade para redes biologicas assinadas
-# --------------------------------------------------------------------------
-MOD_WEIGHT = 1.0     # peso das arestas de modulacao (Pos/Neg)
+# Metricas de centralidade
+PESO_ARESTA = 1.0 # peso das arestas 
 
 
-def signed_weight_matrix(model, include_modulators=True):
+def matriz_adjacencia(model, include_modulators=True):
     """W[i,j] = efeito (com sinal) de i sobre j. Moduladores viram arcos."""
     ids = [v["id"] for v in model["variables"]]
     idx = {v: i for i, v in enumerate(ids)}
@@ -504,17 +498,17 @@ def signed_weight_matrix(model, include_modulators=True):
     for e in model["edges"]:
         r = rv(e["rate"])
         i, j = idx[e["from"]], idx[e["to"]]
-        s = TYPE_SIGN[e["type"]]
+        s = TIPO_SINAL[e["type"]]
         W[i, j] += s * r
         if include_modulators:
             for x in e.get("pos", []):
-                W[idx[x], j] += s * r * MOD_WEIGHT
+                W[idx[x], j] += s * r * PESO_ARESTA
             for x in e.get("neg", []):
-                W[idx[x], j] -= s * r * MOD_WEIGHT
+                W[idx[x], j] -= s * r * PESO_ARESTA
     return ids, W
 
 
-def katz_series(W, alpha, kmax=12):
+def serie_katz(W, alpha, kmax=12):
     """S = sum_{k=1..kmax} alpha^k W^k   (influencia de i sobre j)."""
     n = W.shape[0]
     P = np.eye(n)
@@ -525,7 +519,7 @@ def katz_series(W, alpha, kmax=12):
     return S
 
 
-def centrality(model, factor=0.85, kmax=12, verbose=True):
+def centralidade(model, factor=0.85, kmax=12, verbose=True):
     """
     Metrica proposta: INFLUENCIA DE SINAL (IS).
 
@@ -536,15 +530,15 @@ def centrality(model, factor=0.85, kmax=12, verbose=True):
       pol(v)  = (P - N)/(P + N)       -> polaridade (ativador liquido x supressor)
       REC(v)  = sum_i |S[i,v]|        -> quanto v e influenciado (vulnerabilidade)
     """
-    ids, W = signed_weight_matrix(model)
+    ids, W = matriz_adjacencia(model)
     Wp = np.where(W > 0, W, 0.0)
     Wn = np.where(W < 0, -W, 0.0)
 
     rho = np.max(np.abs(np.linalg.eigvals(Wp + Wn))) if W.size else 0.0
     alpha = factor / rho if rho > 0 else 0.5
 
-    Sp = katz_series(Wp, alpha, kmax)
-    Sn = katz_series(Wn, alpha, kmax)
+    Sp = serie_katz(Wp, alpha, kmax)
+    Sn = serie_katz(Wn, alpha, kmax)
 
     ativa = Sp.sum(axis=1)
     inibe = Sn.sum(axis=1)
@@ -560,15 +554,16 @@ def centrality(model, factor=0.85, kmax=12, verbose=True):
             print(f"    {ids[i]:>4s} {infl[i]:10.4f} {pol[i]:8.3f} {receb[i]:10.4f}")
         topo = ids[int(np.argmax(infl))]
         print(f"\n    no mais influente: {topo}")
+
     return {"ids": ids, "infl": infl, "pol": pol, "rec": receb, "alpha": alpha}
 
 
-# --------------------------------------------------------------------------
-# 11. Analise estrutural automatica
-# --------------------------------------------------------------------------
-def structural_report(comp: Compiled):
+
+# Analise estrutural automatica
+
+def futuro_pop(comp: Compiled):
     print(f"\n--- Analise estrutural: {comp.model['name']} ---")
-    ids, cyc = find_cycles(comp.model)
+    ids, cyc = encontrar_ciclos(comp.model)
     pos_loops = {}
     for p, s in cyc:
         if s > 0:
@@ -590,25 +585,22 @@ def structural_report(comp: Compiled):
     print()
 
 
-# --------------------------------------------------------------------------
-# 12. CLI
-# --------------------------------------------------------------------------
 def cmd_all(path, outdir, tfinal, dt):
     os.makedirs(outdir, exist_ok=True)
-    model = load_model(path)
-    comp = compile_model(model)
-    print_equations(comp)
-    generate_python(comp, os.path.join(outdir, "modelo_gerado.py"))
-    print_cycles(model)
-    structural_report(comp)
-    t, Y = simulate(comp, tfinal, dt)
+    model = carrega_grafo(path)
+    comp = compilar_equacoes(model)
+    print_equacoes(comp)
+    gerar_python(comp, os.path.join(outdir, "modelo_gerado.py"))
+    print_resultado(model)
+    futuro_pop(comp)
+    t, Y = simulacao(comp, tfinal, dt)
     np.savetxt(os.path.join(outdir, "simulacao.csv"),
                np.column_stack([t, Y]), delimiter=",",
                header="t," + ",".join(comp.var_ids), comments="")
     plot_timeseries(t, Y, comp.var_ids, model["name"],
                     os.path.join(outdir, "simulacao.png"))
-    knockout_analysis(comp, tfinal, dt, outdir)
-    centrality(model)
+    analise_nocaute(comp, tfinal, dt, outdir)
+    centralidade(model)
 
 
 def main():
@@ -642,28 +634,28 @@ def main():
             cmd_all(f, os.path.join(a.out, name), a.tf, a.dt)
         return
 
-    model = load_model(a.json)
-    comp = compile_model(model)
+    model = carrega_grafo(a.json)
+    comp = compilar_equacoes(model)
 
     if a.cmd == "eq":
-        print_equations(comp, latex=True)
+        print_equacoes(comp, latex=True)
     elif a.cmd == "code":
-        generate_python(comp, a.output or os.path.join(a.out, "modelo_gerado.py"))
+        gerar_python(comp, a.output or os.path.join(a.out, "modelo_gerado.py"))
     elif a.cmd == "sim":
         os.makedirs(a.out, exist_ok=True)
-        t, Y = simulate(comp, a.tf, a.dt)
+        t, Y = simulacao(comp, a.tf, a.dt)
         np.savetxt(os.path.join(a.out, "simulacao.csv"),
                    np.column_stack([t, Y]), delimiter=",",
                    header="t," + ",".join(comp.var_ids), comments="")
         plot_timeseries(t, Y, comp.var_ids, model["name"],
                         os.path.join(a.out, "simulacao.png"))
     elif a.cmd == "knock":
-        knockout_analysis(comp, a.tf, a.dt, a.out)
+        analise_nocaute(comp, a.tf, a.dt, a.out)
     elif a.cmd == "cycles":
-        print_cycles(model)
-        structural_report(comp)
+        print_resultado(model)
+        futuro_pop(comp)
     elif a.cmd == "cent":
-        centrality(model)
+        centralidade(model)
     elif a.cmd == "all":
         cmd_all(a.json, a.out, a.tf, a.dt)
 
