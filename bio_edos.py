@@ -46,9 +46,22 @@ CORES = ["tab:blue", "tab:orange", "tab:green", "tab:red",
           "tab:purple", "tab:brown", "tab:pink", "tab:gray"]
 
 
+def adapta_formato_pt(m: dict) -> dict:
+    """Aceita o formato vertices/arestas/origem/destino/tipo da especificacao."""
+    if "variables" not in m and "vertices" in m:
+        m["variables"] = [{"id": v} if isinstance(v, str) else v
+                          for v in m["vertices"]]
+    if "edges" not in m and "arestas" in m:
+        m["edges"] = [{"from": a["origem"], "to": a["destino"],
+                       "type": a.get("tipo", "+"), "rate": a["rate"],
+                       "pos": a.get("pos", []), "neg": a.get("neg", [])}
+                      for a in m["arestas"]]
+    return m
+
 # Leitura do arquivo
 def padronizacao(m: dict) -> dict:
-    m = json.loads(json.dumps(m))            
+    m = json.loads(json.dumps(m))
+    m = adapta_formato_pt(m)            
     m.setdefault("name", "modelo_sem_nome")
     m.setdefault("parameters", {})
     m.setdefault("description", "")
@@ -89,6 +102,10 @@ def padronizacao(m: dict) -> dict:
             
         e.setdefault("pos", [])
         e.setdefault("neg", [])
+        if isinstance(e["rate"], str) and e["rate"] not in m["parameters"]:
+            print(f"[aviso] parametro '{e['rate']}' sem valor; usando 0.1",
+                  file=sys.stderr)
+            m["parameters"][e["rate"]] = 0.1
 
     return m
 
@@ -100,16 +117,23 @@ def carrega_grafo(path: str) -> dict:
 
 
 def mata_pop(model: dict, var: str) -> dict:
-    """Remove a variavel (nocaute): apaga no e todas as arestas que o tocam."""
+    "Nocaute de `var`: zera a populacao e as influencias que ela EXERCE."
+
     m = json.loads(json.dumps(model))
     m["variables"] = [v for v in m["variables"] if v["id"] != var]
-    m["edges"] = [
-        e for e in m["edges"]
-
-        if e["from"] != var and e["to"] != var
-        and var not in e.get("pos", []) and var not in e.get("neg", [])
-    ]
-
+    novas = []
+    for e in m["edges"]:
+        if e["from"] == var or var in e.get("pos", []):
+            continue
+        e = dict(e)
+        e["neg"] = [x for x in e.get("neg", []) if x != var]
+        if e["to"] == var:
+            if e["type"] == "diff":
+                e = dict(e, to=e["from"], type="auto_minus")
+            else:
+                continue
+        novas.append(e)
+    m["edges"] = novas
     return m
 
 
@@ -369,7 +393,12 @@ def plot_impact(names, values, path, title):
     fig, ax = plt.subplots(figsize=(7, 4.5))
     ax.bar([names[i] for i in order], [values[i] for i in order],
            color=[CORES[i % len(CORES)] for i in order])
-    ax.set(ylabel="impacto relativo do nocaute", title=title)
+    pos = [v for v in values if v > 0]
+    if pos and max(pos) / max(min(pos), 1e-300) > 100:
+        ax.set_yscale("log")
+        ax.set(ylabel="impacto relativo do nocaute (escala log)", title=title)
+    else:
+        ax.set(ylabel="impacto relativo do nocaute", title=title)
     ax.grid(alpha=.3, axis="y")
     fig.tight_layout()
     fig.savefig(path, dpi=140)
