@@ -122,8 +122,8 @@ class Compiled:
     psym: dict
     pval: dict
     porder: list
-    exprs: dict          # var -> expressao sympy de dvar/dt
-    terms: dict          # var -> [(descricao, termo)]
+    exprs: dict      
+    terms: dict         
 
 
 def _rate_expr(rate, psym, pval):
@@ -221,7 +221,7 @@ def print_equacoes(comp: Compiled, latex: bool = False):
         for desc, term in comp.terms[v]:
             print(f"   d{v}/dt  <-  {desc:32s} : {term}")
     print()
-    
+
 
 # automatização
 def gerar_python(comp: Compiled, path: str):
@@ -418,7 +418,7 @@ def analise_nocaute(comp: Compiled, tfinal=100.0, dt=0.02, outdir="out"):
     return impactos
 
 
-# Ciclos de realimentacao (assinados)
+# Ciclos de realimentacao
 def lista_sinal(model, include_modulators=True):
     ids = [v["id"] for v in model["variables"]]
     idx = {v: i for i, v in enumerate(ids)}
@@ -559,17 +559,18 @@ def centralidade(model, factor=0.85, kmax=12, verbose=True):
 
 
 
-# Analise estrutural automatica
-
+#Analise estrutural automatica
 def futuro_pop(comp: Compiled):
     print(f"\n--- Analise estrutural: {comp.model['name']} ---")
     ids, cyc = encontrar_ciclos(comp.model)
     pos_loops = {}
+
     for p, s in cyc:
         if s > 0:
             for i in p:
                 pos_loops.setdefault(ids[i], []).append(
                     " -> ".join(ids[k] for k in p) + " -> " + ids[p[0]])
+                
     for v in comp.var_ids:
         x = comp.vsym[v]
         f = sp.expand(comp.exprs[v])
